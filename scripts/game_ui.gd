@@ -122,11 +122,25 @@ func _btn(parent: Node, text: String, ax: float, ay: float, px: float, py: float
 	b.focus_mode = Control.FOCUS_NONE
 	parent.add_child(b)
 	_place(b, ax, ay, px, py, w, h)
+	b.resized.connect(func(): b.pivot_offset = b.size * 0.5)
+	b.button_down.connect(func():
+		var tw := b.create_tween()
+		tw.tween_property(b, "scale", Vector2(0.94, 0.94), 0.05))
+	b.button_up.connect(func():
+		var tw2 := b.create_tween()
+		tw2.tween_property(b, "scale", Vector2.ONE, 0.09))
 	if cb.is_valid():
 		b.pressed.connect(func():
 			game.play_sfx("S_UI_Click", 0.6)
 			cb.call())
 	return b
+
+# Semua kontrol di dalam area scroll harus PASS supaya geseran jari tidak "dimakan" tombol/panel.
+func _pass(n: Node) -> void:
+	if n is Control and not (n is ScrollContainer):
+		(n as Control).mouse_filter = Control.MOUSE_FILTER_PASS
+	for c in n.get_children():
+		_pass(c)
 
 func _new_screen() -> Control:
 	var c := _full(_root)
@@ -156,6 +170,7 @@ func _num(v: int) -> String:
 # ================================================================ navigasi
 func go(s: int) -> void:
 	current = s
+	_fingers.clear()
 	touch = {"left": false, "right": false, "gas": false, "brake": false, "drift": false, "nitro": false}
 	for k in _screens:
 		_screens[k].visible = (k == s)
@@ -312,7 +327,9 @@ func _build_levels(keep_scroll: bool = false) -> void:
 	_label(_ctl(g, 0, 1, 30, -224, 1200, 32), "Geser untuk melihat level. Warna garis: biru = dataran rendah, oranye = tanjakan.", 22, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, Color(.6, .67, .78))
 	var sc := ScrollContainer.new()
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 14
 	g.add_child(sc)
+	call_deferred("_pass", sc)
 	_place(sc, 0, 1, 0, -262, 1920, 306)
 	sc.anchor_right = 1.0
 	sc.offset_left = 20
@@ -475,7 +492,9 @@ func _build_garage() -> void:
 			_build_garage(), 24)
 	var sc := ScrollContainer.new()
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 14
 	panel.add_child(sc)
+	call_deferred("_pass", sc)
 	sc.set_anchors_preset(Control.PRESET_FULL_RECT)
 	sc.offset_left = 10
 	sc.offset_right = -10
@@ -765,31 +784,88 @@ func _choice(parent: Control, label: String, y: float, opts: Array, getter: Call
 			(btns[i] as Button).add_theme_stylebox_override("normal", _style(COL_ACC if i == cur else COL_GRAY)))
 
 # ================================================================ HUD
+var _zones: Array = []
+var _fingers: Dictionary = {}
+
 func _hold(parent: Node, label: String, ax_left: float, ay_top: float, w: float, h: float, key: String, col: Color) -> void:
-	# TouchScreenButton = multi-touch asli (bisa gas + belok + nitro bersamaan)
-	var tb := TouchScreenButton.new()
-	var shp := RectangleShape2D.new()
-	shp.size = Vector2(w, h)
-	tb.shape = shp
-	tb.shape_centered = false
-	tb.position = Vector2(ax_left, ay_top)
-	tb.pressed.connect(func(): touch[key] = true)
-	tb.released.connect(func(): touch[key] = false)
-	parent.add_child(tb)
-	var r := ColorRect.new()
-	r.color = col
+	var r := Panel.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	var rad: int = int(minf(w, h) * (0.5 if label.length() <= 2 else 0.28))
+	sb.set_corner_radius_all(rad)
+	sb.border_color = Color(1, 1, 1, 0.55)
+	sb.set_border_width_all(5)
+	sb.shadow_color = Color(0, 0, 0, 0.35)
+	sb.shadow_size = 10
+	r.add_theme_stylebox_override("panel", sb)
+	r.position = Vector2(ax_left, ay_top)
 	r.size = Vector2(w, h)
+	r.pivot_offset = Vector2(w, h) * 0.5
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tb.add_child(r)
+	parent.add_child(r)
 	var l := Label.new()
 	l.text = label
 	l.add_theme_font_size_override("font_size", 90 if label.length() <= 2 else 44)
-	l.add_theme_color_override("font_color", Color(1, 1, 1, .9))
+	l.add_theme_color_override("font_color", Color(1, 1, 1, .95))
+	_outline(l)
 	l.size = Vector2(w, h)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tb.add_child(l)
+	r.add_child(l)
+	_zones.append({"key": key, "rect": Rect2(ax_left - 28, ay_top - 28, w + 56, h + 56), "ctl": r})
+
+# Multi-touch buatan sendiri: tiap jari dilacak, jari boleh geser antar tombol.
+func _input(ev: InputEvent) -> void:
+	if current != Screen.HUD or _zones.is_empty():
+		return
+	var idx := -999
+	var pos := Vector2.ZERO
+	var down := false
+	if ev is InputEventScreenTouch:
+		idx = ev.index
+		pos = ev.position
+		down = ev.pressed
+	elif ev is InputEventScreenDrag:
+		idx = ev.index
+		pos = ev.position
+		down = true
+	elif ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and not DisplayServer.is_touchscreen_available():
+		idx = -1
+		pos = ev.position
+		down = ev.pressed
+	elif ev is InputEventMouseMotion and (ev.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 and not DisplayServer.is_touchscreen_available():
+		idx = -1
+		pos = ev.position
+		down = true
+	else:
+		return
+	if down:
+		_fingers[idx] = pos
+	else:
+		_fingers.erase(idx)
+	_refresh_touch()
+
+func _refresh_touch() -> void:
+	for k in touch.keys():
+		touch[k] = false
+	var lit := {}
+	for f in _fingers.values():
+		var best = null
+		var bd := 1e9
+		for z in _zones:
+			if (z.rect as Rect2).has_point(f):
+				var d: float = ((z.rect as Rect2).get_center() - f).length()
+				if d < bd:
+					bd = d
+					best = z
+		if best != null:
+			touch[best.key] = true
+			lit[best.key] = true
+	for z in _zones:
+		var on: bool = lit.has(z.key)
+		(z.ctl as Control).modulate = Color(1.35, 1.35, 1.35) if on else Color.WHITE
+		(z.ctl as Control).scale = Vector2(0.95, 0.95) if on else Vector2.ONE
 
 func _speed_tex() -> ImageTexture:
 	var n := 128
@@ -807,12 +883,33 @@ func _speed_tex() -> ImageTexture:
 			img.set_pixel(x, y, Color(1, 1, 1, clampf(line * edge, 0.0, 1.0)))
 	return ImageTexture.create_from_image(img)
 
+func _pill(parent: Control, ax: float, ay: float, x: float, y: float, w: float, h: float, bg: Color, border: Color) -> Panel:
+	var r := Panel.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.set_corner_radius_all(26)
+	sb.border_color = border
+	sb.set_border_width_all(3)
+	sb.shadow_color = Color(0, 0, 0, 0.4)
+	sb.shadow_size = 8
+	r.add_theme_stylebox_override("panel", sb)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(r)
+	_place(r, ax, ay, x, y, w, h)
+	return r
+
+func _outline(l: Label) -> void:
+	l.add_theme_constant_override("outline_size", 8)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+
 func _build_hud() -> void:
 	var g: Control = _screens[Screen.HUD]
 	_clear(g)
 	for ch in g.get_children():
 		g.remove_child(ch)
 	_h.clear()
+	_zones.clear()
+	_fingers.clear()
 	var vp: Vector2 = get_viewport().get_visible_rect().size
 	var W: float = vp.x
 	var fx := TextureRect.new()
@@ -825,7 +922,7 @@ func _build_hud() -> void:
 	g.add_child(fx)
 	_h.fx = fx
 	# minimap
-	var mm := _rect(g, Color(0, 0, 0, .45), 0, 1, 24, -24, 270, 270)
+	var mm := _rect(g, Color(0.03, 0.05, 0.1, .88), 0, 1, 24, -24, 270, 270)
 	var mi := TextureRect.new()
 	mi.position = Vector2(5, 5)
 	mi.size = Vector2(260, 260)
@@ -843,15 +940,24 @@ func _build_hud() -> void:
 		mi.add_child(d)
 		_h.dots.append(d)
 	_build_map_tex(mi)
-	_h.lap = _label(_ctl(g, 0, 1, 24, -306, 270, 50), "", 34, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, Color.WHITE)
-	_h.pos = _label(_ctl(g, 0, 1, 24, -350, 270, 90), "", 70, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, COL_ACC)
-	_h.time = _label(_ctl(g, 0.5, 1, 0, -24, 420, 70), "", 50, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, Color.WHITE)
-	_h.bonus = _label(_ctl(g, 0.5, 1, 0, -96, 420, 50), "", 36, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, COL_GOOD)
+	# kartu posisi + lap (kiri, di bawah minimap)
+	var pc := _pill(g, 0, 1, 24, -306, 270, 170, Color(0.04, 0.05, 0.1, 0.78), Color(1, 0.55, 0.1, 0.9))
+	_label_abs(pc, "POSISI", 22, Vector2(14, 8), Vector2(120, 28), HORIZONTAL_ALIGNMENT_LEFT, Color(.7, .75, .85))
+	_h.pos = _label_abs(pc, "1/4", 84, Vector2(10, 28), Vector2(250, 96), HORIZONTAL_ALIGNMENT_LEFT, COL_ACC)
+	_h.lap = _label_abs(pc, "", 36, Vector2(14, 122), Vector2(250, 42), HORIZONTAL_ALIGNMENT_LEFT, Color.WHITE)
+	# kartu level + waktu (tengah atas)
+	var tc := _pill(g, 0.5, 1, 0, -14, 560, 132, Color(0.04, 0.05, 0.1, 0.78), Color(0.3, 0.8, 1, 0.9))
+	var mi2: Array = _mode_info(game.spec)
+	_label_abs(tc, "LEVEL %d-%d   |   %s" % [game.spec.area + 1, game.spec.level + 1, mi2[0]], 28, Vector2(0, 8), Vector2(560, 36), HORIZONTAL_ALIGNMENT_CENTER, Color(.75, .85, 1))
+	_h.time = _label_abs(tc, "", 68, Vector2(0, 44), Vector2(560, 84), HORIZONTAL_ALIGNMENT_CENTER, Color.WHITE)
+	_h.bonus = _label(_ctl(g, 0.5, 1, 0, -156, 420, 50), "", 36, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, COL_GOOD)
 	_h.warn = _label(_ctl(g, 0.5, 0.75, 0, 0, 800, 90), "", 60, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, COL_BAD)
 	_h.count = _label(_ctl(g, 0.5, 0.5, 0, 0, 700, 300), "", 220, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, Color.WHITE)
 	_h.spd = _label(_ctl(g, 1, 1, -30, -24, 360, 110), "0", 100, HORIZONTAL_ALIGNMENT_RIGHT, VERTICAL_ALIGNMENT_CENTER, Color.WHITE)
 	_label(_ctl(g, 1, 1, -30, -128, 360, 40), "km/j", 30, HORIZONTAL_ALIGNMENT_RIGHT, VERTICAL_ALIGNMENT_CENTER, COL_CYAN)
 	_h.gear = _label(_ctl(g, 1, 1, -30, -170, 360, 60), "", 44, HORIZONTAL_ALIGNMENT_RIGHT, VERTICAL_ALIGNMENT_CENTER, COL_ACC)
+	for lb in [_h.spd, _h.gear, _h.bonus, _h.warn, _h.count]:
+		_outline(lb)
 	var rb := _rect(g, Color(1, 1, 1, .15), 1, 1, -30, -226, 360, 18)
 	_h.rpm = _rect(rb, COL_ACC, 0, 1, 0, 0, 0, 18)
 	var nb := _rect(g, Color(1, 1, 1, .15), 1, 1, -30, -254, 360, 18)

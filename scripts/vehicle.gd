@@ -73,6 +73,83 @@ static func _meshes() -> void:
 		_sph_mesh.radial_segments = 10
 		_sph_mesh.rings = 5
 
+
+# Loft: tiap section = [z, wb, wm, wt, yb, ym, yt] (setengah lebar bawah/tengah/atas, tinggi bawah/tengah/atas)
+static func _loft_mesh(secs: Array) -> ArrayMesh:
+	var st_ := SurfaceTool.new()
+	st_.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st_.set_smooth_group(0)
+	var rings: Array = []
+	for sc in secs:
+		var z: float = sc[0]
+		var ring: Array = [Vector3(-sc[1], sc[4], z), Vector3(sc[1], sc[4], z), Vector3(sc[2], sc[5], z), Vector3(sc[3], sc[6], z), Vector3(-sc[3], sc[6], z), Vector3(-sc[2], sc[5], z)]
+		rings.append(ring)
+	var n: int = 6
+	for i in range(rings.size() - 1):
+		for j in n:
+			var j2: int = (j + 1) % n
+			var a: Vector3 = rings[i][j]
+			var b: Vector3 = rings[i][j2]
+			var c: Vector3 = rings[i + 1][j2]
+			var d: Vector3 = rings[i + 1][j]
+			for v in [a, c, b, a, d, c]:
+				st_.set_uv(Vector2(v.x * 0.5 + 0.5, v.z * 0.2))
+				st_.add_vertex(v)
+	# tutup depan & belakang
+	for end in [0, rings.size() - 1]:
+		var r: Array = rings[end]
+		var cen := Vector3.ZERO
+		for v in r:
+			cen += v
+		cen /= n
+		for j in n:
+			var j2: int = (j + 1) % n
+			var tri: Array = [cen, r[j], r[j2]] if end == 0 else [cen, r[j2], r[j]]
+			for v in tri:
+				st_.set_uv(Vector2(0.5, 0.5))
+				st_.add_vertex(v)
+	st_.generate_normals()
+	return st_.commit()
+
+static func _roof_secs(secs: Array) -> Array:
+	var out: Array = []
+	for sc in secs:
+		var yt: float = sc[6]
+		var wb: float = lerpf(sc[2], sc[3], 0.7)
+		out.append([sc[0], wb * 1.02, lerpf(wb, sc[3], 0.6) * 1.02, sc[3] * 1.02, yt * 0.8, yt * 0.92, yt + 0.015])
+	return out
+
+static func _body_secs(L: float, W: float, H: float) -> Array:
+	var out: Array = []
+	var N: int = 14
+	for i in N + 1:
+		var u: float = lerpf(-1.0, 1.0, float(i) / N)
+		var au: float = absf(u)
+		var taper: float = 1.0 - 0.16 * pow(au, 4.0)
+		var hw: float = W * 0.5 * taper
+		var top: float = H
+		if u > 0.35:
+			top = H * (1.0 - 0.3 * smoothstep(0.35, 1.0, u))
+		elif u < -0.55:
+			top = H * (1.0 - 0.12 * smoothstep(-0.55, -1.0, u))
+		var bot: float = 0.0 + 0.06 * smoothstep(0.7, 1.0, au)
+		out.append([u * L * 0.5, hw * 0.88, hw, hw * 0.84, bot, top * 0.55, top])
+	return out
+
+static func _cabin_secs(L: float, W: float, H: float) -> Array:
+	var out: Array = []
+	var N: int = 10
+	for i in N + 1:
+		var u: float = lerpf(-1.0, 1.0, float(i) / N)
+		var top: float = H
+		if u > 0.1:
+			top = H * (1.0 - 0.8 * smoothstep(0.1, 1.0, u))
+		elif u < -0.2:
+			top = H * (1.0 - 0.55 * smoothstep(-0.2, -1.0, u))
+		var wd: float = W * 0.5 * (0.9 - 0.06 * absf(u))
+		out.append([u * L * 0.5, wd, wd * 0.95, wd * 0.74, 0.0, top * 0.5, top])
+	return out
+
 func _mi(parent: Node3D, mesh: Mesh, p: Vector3, scl: Vector3, mat: Material, euler_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	m.mesh = mesh
@@ -131,19 +208,39 @@ func refresh_visual() -> void:
 	_root.name = "Visual"
 	add_child(_root)
 	var T := func(slot: int) -> int: return int(setup.tiers[slot])
-	var mBody := Mats.get_mat("T_Noise", body_color.lightened(0.15), 0.5, 0.0, 0.35, 1.5)
+	var mBody := Mats.get_mat("T_Flat", body_color.lightened(0.1), 1.0, 0.0, 0.45, 2.2)
 	var mDark := Mats.get_mat("T_Carbon", Color(.12, .12, .14), 4.0, 0.0, 0.1, 0.5)
-	var mGlass := Mats.get_mat("T_Noise", Color(.08, .12, .18), 1.0, 0.0, 0.7, 2.5)
+	var mGlass := Mats.get_mat("T_Flat", Color(.06, .1, .16), 1.0, 0.0, 0.8, 3.0)
 	var mCarbon := Mats.get_mat("T_Carbon", Color.WHITE, 6.0, 0.0, 0.3, 1.2)
 	var mMetal := Mats.get_mat("T_Metal", Color(.85, .87, .92), 1.0, 0.0, 0.3, 1.5)
 	var mTire := Mats.get_mat("T_Carbon", Color(.08, .08, .09), 3.0, 0.0, 0.05, 0.0)
 	var base_y: float = 0.30 + st.height
 	var hw: float = wid * 0.5
-	_box(_root, Vector3(0, base_y + bh * 0.5, 0), Vector3(wid, bh, len_), mBody)
-	_box(_root, Vector3(0, base_y + bh + ch * 0.5, cz), Vector3(wid * 0.88, ch, cl), mGlass)
-	_box(_root, Vector3(0, base_y + bh + ch + 0.02, cz), Vector3(wid * 0.86, 0.05, cl * 0.8), mBody)
-	_box(_root, Vector3(0, base_y + bh + 0.02, len_ * 0.3), Vector3(wid * 0.92, 0.04, len_ * 0.28), mBody)
-	_box(_root, Vector3(0, base_y + bh + 0.02, -len_ * 0.38), Vector3(wid * 0.92, 0.04, len_ * 0.2), mBody)
+	_mi(_root, _loft_mesh(_body_secs(len_, wid, bh)), Vector3(0, base_y, 0), Vector3.ONE, mBody)
+	_mi(_root, _loft_mesh(_cabin_secs(cl, wid, ch)), Vector3(0, base_y + bh * 0.92, cz), Vector3.ONE, mGlass)
+	_mi(_root, _loft_mesh(_roof_secs(_cabin_secs(cl, wid, ch))), Vector3(0, base_y + bh * 0.92, cz), Vector3.ONE, mBody)
+	# bayangan palsu
+	var sh := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(wid * 1.5, len_ * 1.25)
+	sh.mesh = qm
+	var gt := GradientTexture2D.new()
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5)
+	gt.fill_to = Vector2(1.0, 0.5)
+	var gr := Gradient.new()
+	gr.colors = PackedColorArray([Color(0, 0, 0, 0.55), Color(0, 0, 0, 0.0)])
+	gt.gradient = gr
+	var sm := StandardMaterial3D.new()
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.albedo_texture = gt
+	sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	sh.material_override = sm
+	sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_root.add_child(sh)
+	sh.rotation_degrees = Vector3(-90, 0, 0)
+	sh.position = Vector3(0, 0.04, 0)
 	var mTail := Mats.get_mat("T_LightStrip", Color(1, .05, .05), 1.0, 1.2, 0.0, 0.0)
 	_box(_root, Vector3(-hw * 0.6, base_y + bh * 0.75, -len_ * 0.5 - 0.01), Vector3(wid * 0.25, 0.12, 0.04), mTail)
 	_box(_root, Vector3(hw * 0.6, base_y + bh * 0.75, -len_ * 0.5 - 0.01), Vector3(wid * 0.25, 0.12, 0.04), mTail)

@@ -42,6 +42,7 @@ var _shot_path := ""
 var _shot_frames := 0
 var _frame := 0
 var _autodrive := false
+var _touchtest := false
 var _sim_all := false
 
 func _ready() -> void:
@@ -97,6 +98,8 @@ func _parse_args() -> void:
 			_shot_path = a.substr(7)
 		elif a.begins_with("--frames="):
 			_shot_frames = int(a.substr(9))
+		elif a == "--touchtest":
+			_touchtest = true
 		elif a == "--autodrive":
 			_autodrive = true
 		elif a == "--maxparts":
@@ -457,6 +460,16 @@ func _process(delta: float) -> void:
 	var dt: float = minf(delta, 0.05)
 	_frame += 1
 	_tick(dt)
+	if _touchtest and state == State.RACING:
+		if _frame == 400:
+			for pr in [[1920 - 40 - 150, 1080 - 40 - 130], [40 + 115 + 260, 1080 - 40 - 115]]:
+				var t := InputEventScreenTouch.new()
+				t.index = 1 if pr[0] < 1000 else 0
+				t.position = Vector2(pr[0], pr[1])
+				t.pressed = true
+				Input.parse_input_event(t)
+		if _frame % 60 == 0 and _frame >= 400:
+			print("TOUCHTEST throttle=", player.throttle, " steer=", snappedf(player.steer, 0.01), " kmh=", roundi(absf(player.speed) * 3.6))
 	if _shot_path != "" and _frame >= _shot_frames:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(_shot_path)

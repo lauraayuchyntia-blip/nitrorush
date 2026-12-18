@@ -326,6 +326,55 @@ class MB:
 		quad(q[1], q[5], q[7], q[3])
 		quad(q[0], q[4], q[5], q[1])
 		quad(q[2], q[3], q[7], q[6])
+	# kotak berorientasi: sumbu r (kanan), f (maju), y atas
+	func obox(c: Vector3, r: Vector3, f: Vector3, sx: float, sy: float, sz: float) -> void:
+		var hx: Vector3 = r * (sx * 0.5)
+		var hy: Vector3 = Vector3.UP * (sy * 0.5)
+		var hz: Vector3 = f * (sz * 0.5)
+		var q := []
+		for i in 8:
+			var p: Vector3 = c + (hx if (i & 1) else -hx) + (hy if (i & 2) else -hy) + (hz if (i & 4) else -hz)
+			q.append(add(p, Vector2(float(i & 1), float((i >> 1) & 1))))
+		quad(q[0], q[1], q[3], q[2])
+		quad(q[4], q[6], q[7], q[5])
+		quad(q[0], q[2], q[6], q[4])
+		quad(q[1], q[5], q[7], q[3])
+		quad(q[0], q[4], q[5], q[1])
+		quad(q[2], q[3], q[7], q[6])
+	# gunung bergerigi (radius tiap sisi diacak) + alas
+	func peak(c: Vector3, r: float, h: float, sides: int, rng) -> void:
+		var tip: int = add(c + Vector3(rng.r(-0.15, 0.15) * r, h, rng.r(-0.15, 0.15) * r), Vector2(0.5, 1))
+		var mid := []
+		var base := []
+		for i in sides:
+			var a: float = TAU * (i + rng.r(-0.25, 0.25)) / sides
+			var rr: float = r * rng.r(0.75, 1.15)
+			base.append(add(c + Vector3(cos(a) * rr, 0, sin(a) * rr), Vector2(float(i) / sides, 0)))
+			mid.append(add(c + Vector3(cos(a) * rr * 0.55, h * rng.r(0.45, 0.6), sin(a) * rr * 0.55), Vector2(float(i) / sides, 0.5)))
+		for i in sides:
+			var j: int = (i + 1) % sides
+			t.append_array([tip, mid[i], mid[j]])
+			quad(mid[i], base[i], base[j], mid[j])
+	# bukit membulat
+	func dome(c: Vector3, r: float, h: float, sides: int, rings: int) -> void:
+		var top: int = add(c + Vector3(0, h, 0), Vector2(0.5, 1))
+		var prev := []
+		for rg in range(1, rings + 1):
+			var ang: float = float(rg) / rings * PI * 0.5
+			var rad: float = r * sin(ang)
+			var y: float = h * cos(ang)
+			var row := []
+			for i in sides:
+				var a: float = TAU * i / sides
+				row.append(add(c + Vector3(cos(a) * rad, y, sin(a) * rad), Vector2(float(i) / sides, 1.0 - float(rg) / rings)))
+			if rg == 1:
+				for i in sides:
+					t.append_array([top, row[i], row[(i + 1) % sides]])
+			else:
+				for i in sides:
+					var j: int = (i + 1) % sides
+					quad(prev[i], row[i], row[j], prev[j])
+			prev = row
 	func cone(c: Vector3, r: float, h: float, sides: int) -> void:
 		var tip: int = add(c + Vector3(0, h, 0), Vector2(0.5, 1))
 		var ring := []
@@ -459,6 +508,9 @@ func build_visual(scenery_count: int) -> void:
 		gm.quad(a0, a3, a2, a1)
 		_part("Ground", gm.build(), Mats.get_mat("T_Grass", Color.WHITE, 1.0, 0.0, 0.05, 1.0))
 		_build_scenery(scenery_count)
+		if scenery_count > 0:
+			_build_world(g0)
+	_build_props(scenery_count > 0)
 
 func _build_scenery(count: int) -> void:
 	if count <= 0:
@@ -488,3 +540,115 @@ func _build_scenery(count: int) -> void:
 		return
 	_part("Trunks", trunks.build(), Mats.get_mat("T_Concrete", Color(.45, .3, .18), 1.0, 0.0, 0.1, 1.0))
 	_part("Leaves", leaves.build(), Mats.get_mat("T_Grass", Color(.35, .75, .3), 2.0, 0.0, 0.25, 1.0))
+
+# ---------------------------------------------------------------- dunia (area terbuka)
+func _far_from_track(p: Vector3, d: float) -> bool:
+	for j in range(0, n, 2):
+		var dx: float = pos[j].x - p.x
+		var dz: float = pos[j].z - p.z
+		if dx * dx + dz * dz < d * d:
+			return false
+	return true
+
+func _build_world(g0: float) -> void:
+	var R := Catalog.Rng.new(int(spec.seed) + 777)
+	var ctr: Vector2 = (bmin + bmax) * 0.5
+	var ext: Vector2 = (bmax - bmin) * 0.5
+	# gunung jauh melingkar + puncak salju
+	var rock := MB.new()
+	var snow := MB.new()
+	var nm: int = 22
+	for i in nm:
+		var a: float = TAU * (i + R.r(-0.3, 0.3)) / nm
+		var dist: float = R.r(1.0, 1.25)
+		var c := Vector3(ctr.x + cos(a) * (ext.x + 300.0) * dist, g0 - 2.0, ctr.y + sin(a) * (ext.y + 300.0) * dist)
+		var r: float = R.r(90.0, 150.0)
+		var h: float = R.r(70.0, 190.0)
+		rock.peak(c, r, h, 7, R)
+		if h > 110.0:
+			snow.cone(c + Vector3(0, h * 0.74, 0), r * 0.2, h * 0.26 + 1.0, 6)
+	_part("Mountains", rock.build(), Mats.get_mat("T_Concrete", Color(.46, .5, .62), 0.04, 0.0, 0.12, 0.8))
+	_part("Snow", snow.build(), Mats.get_mat("T_Flat", Color(.95, .97, 1.0), 1.0, 0.0, 0.3, 1.0))
+	# bukit hijau bergelombang di antara lintasan dan gunung
+	var hills := MB.new()
+	var tries := 0
+	var made := 0
+	while made < 16 and tries < 200:
+		tries += 1
+		var a2: float = R.r(0.0, TAU)
+		var dd: float = R.r(60.0, 220.0)
+		var hp := Vector3(ctr.x + cos(a2) * (ext.x + dd), g0, ctr.y + sin(a2) * (ext.y + dd))
+		if not _far_from_track(hp, half + 60.0):
+			continue
+		hills.dome(hp, R.r(40.0, 90.0), R.r(8.0, 22.0), 12, 4)
+		made += 1
+	if made > 0:
+		_part("Hills", hills.build(), Mats.get_mat("T_Grass", Color(.55, .85, .5), 0.05, 0.0, 0.2, 1.0))
+	# semak & batu di pinggir lintasan
+	var bush := MB.new()
+	var rocks := MB.new()
+	for k in 90:
+		var idx: int = floori(R.f() * (n - 1))
+		var sd: float = -1.0 if R.f() < 0.5 else 1.0
+		var off: float = half + R.r(4.0, 26.0)
+		var p: Vector3 = pos[idx] + right_[idx] * sd * off
+		if not _far_from_track(p, half + 3.5):
+			continue
+		var y: float = pos[idx].y - surface_drop(off)
+		if R.f() < 0.55:
+			bush.dome(Vector3(p.x, y, p.z), R.r(0.9, 1.9), R.r(0.8, 1.4), 7, 2)
+		else:
+			rocks.peak(Vector3(p.x, y, p.z), R.r(0.7, 1.8), R.r(0.8, 1.8), 5, R)
+	if not bush.v.is_empty():
+		_part("Bush", bush.build(), Mats.get_mat("T_Grass", Color(.25, .6, .25), 3.0, 0.0, 0.15, 1.0))
+	if not rocks.v.is_empty():
+		_part("Rocks", rocks.build(), Mats.get_mat("T_Concrete", Color(.55, .55, .58), 1.0, 0.0, 0.1, 1.0))
+
+# ---------------------------------------------------------------- properti: gerbang start, tiang lampu, rusuk terowongan, tribun
+func _build_props(open_scenery: bool) -> void:
+	var A: Dictionary = Catalog.AREAS[spec.area]
+	var frame := MB.new()
+	var lamp := MB.new()
+	var banner := MB.new()
+	var stand := MB.new()
+	var ss: Array = sample_at(start_s)
+	var sp0: Vector3 = ss[0]
+	var st: Vector3 = ss[1]
+	var sr: Vector3 = ss[2]
+	if not enclosed:
+		# gerbang start: dua tiang + balok melintang bermotif kotak-kotak
+		var gh := 7.0
+		frame.obox(sp0 - sr * (half + 1.2) + Vector3.UP * gh * 0.5, sr, st, 1.0, gh, 1.0)
+		frame.obox(sp0 + sr * (half + 1.2) + Vector3.UP * gh * 0.5, sr, st, 1.0, gh, 1.0)
+		banner.obox(sp0 + Vector3.UP * (gh - 0.5), sr, st, (half + 1.2) * 2.0 + 1.0, 1.6, 0.8)
+		# tribun di sisi kanan
+		for k in 4:
+			stand.obox(sp0 + sr * (half + 9.0 + k * 1.6) + st * 8.0 + Vector3.UP * (1.0 + k * 1.1), sr, st, 1.6, 2.0 + k * 2.2, 26.0)
+		# tiang lampu jalan
+		var step: int = 14
+		for i in range(0, n, step):
+			for sd in [-1.0, 1.0]:
+				var b: Vector3 = pos[i] + right_[i] * sd * (half + 2.2)
+				var tg: Vector3 = (pos[(i + 1) % n] - pos[i]).normalized()
+				frame.obox(b + Vector3.UP * 3.2, right_[i], tg, 0.22, 6.4, 0.22)
+				lamp.obox(b + right_[i] * (-sd) * 0.9 + Vector3.UP * 6.5, right_[i], tg, 1.6, 0.18, 0.5)
+	else:
+		# rusuk beton terowongan + lampu neon di langit-langit
+		for i in range(0, n, 9):
+			var c: Vector3 = pos[i]
+			var r: Vector3 = right_[i]
+			var tg: Vector3 = (pos[(i + 1) % n] - pos[i]).normalized()
+			frame.obox(c - r * (limit - 0.35) + Vector3.UP * wall_h * 0.5, r, tg, 0.7, wall_h, 1.2)
+			frame.obox(c + r * (limit - 0.35) + Vector3.UP * wall_h * 0.5, r, tg, 0.7, wall_h, 1.2)
+			frame.obox(c + Vector3.UP * (wall_h - 0.35), r, tg, limit * 2.0, 0.7, 1.2)
+			lamp.obox(c + Vector3.UP * (wall_h - 0.75), r, tg, 2.6, 0.12, 0.7)
+		# gerbang start di dalam terowongan
+		banner.obox(sp0 + Vector3.UP * (wall_h - 1.4), sr, st, half * 2.0 + 1.4, 1.2, 0.6)
+	if not frame.v.is_empty():
+		_part("Frame", frame.build(), Mats.get_mat("T_Concrete" if enclosed else "T_Metal", Color.WHITE.lerp(A.acc, 0.18) if enclosed else Color(.8, .82, .9), 1.0, 0.0, 0.2, 1.2))
+	if not lamp.v.is_empty():
+		_part("Lamps", lamp.build(), Mats.get_mat("T_LightStrip", A.acc if enclosed else Color(1, .95, .75), 1.0, 1.7, 0.0, 0.0))
+	if not banner.v.is_empty():
+		_part("Banner", banner.build(), Mats.get_mat("T_Checker", Color.WHITE, 2.0, 0.15, 0.1, 1.0))
+	if not stand.v.is_empty():
+		_part("Stand", stand.build(), Mats.get_mat("T_Concrete", Color(.8, .45, .35), 1.0, 0.0, 0.1, 1.0))
