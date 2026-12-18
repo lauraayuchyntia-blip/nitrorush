@@ -1,0 +1,47 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.5.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Godot
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          mv /root/.local/share/godot/export_templates/4.5.2.stable ~/.local/share/godot/export_templates/4.5.2.stable || true
+          cp -r /root/.config/godot/* ~/.config/godot/ 2>/dev/null || true
+
+      - name: Debug keystore
+        run: |
+          mkdir -p ~/.android
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore ~/.android/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          CFG=~/.config/godot/editor_settings-4.tres
+          echo '[gd_resource type="EditorSettings" format=3]' > $CFG
+          echo '[resource]' >> $CFG
+          echo "export/android/debug_keystore = \"$HOME/.android/debug.keystore\"" >> $CFG
+          echo 'export/android/debug_keystore_user = "androiddebugkey"' >> $CFG
+          echo 'export/android/debug_keystore_pass = "android"' >> $CFG
+          echo 'export/android/android_sdk_path = "/usr/lib/android-sdk"' >> $CFG
+          echo 'export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"' >> $CFG
+
+      - name: Import
+        run: godot --headless --path . --import || true
+
+      - name: Export APK
+        run: |
+          mkdir -p build/android
+          godot --headless --verbose --path . --export-debug "Android Debug" build/android/NitroRush.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NitroRush-apk
+          path: build/android/NitroRush.apk
